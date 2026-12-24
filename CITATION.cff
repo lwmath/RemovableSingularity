@@ -1,0 +1,27 @@
+cff-version: 1.2.0
+message: "Please cite this software by version and cite the accompanying paper for the mathematical results."
+type: software
+title: "Removable Singularities for Anisotropic Minimal Surfaces: Lean Formalization"
+authors:
+  - family-names: "De Rosa"
+    given-names: "Antonio"
+  - family-names: "Halavati"
+    given-names: "Aria"
+  - family-names: "Wang"
+    given-names: "Ling"
+version: "1.0.0"
+license: Apache-2.0
+repository-code: "https://github.com/lwmath/RemovableSingularity"
+abstract: >-
+  Lean 4 proofs of two conditional removable singularity theorems for anisotropic
+  minimal surfaces. Theorem 1.1 uses stability near the puncture and Theorem 1.2
+  uses finite genus there. The proofs take five and seven classical results as
+  explicit arguments. Three are shared, leaving nine distinct classical results
+  outside the formalization.
+keywords:
+  - Lean 4
+  - Formalized mathematics
+  - Geometric analysis
+  - Anisotropic minimal surfaces
+  - Removable singularities
+  - Partial differential equations

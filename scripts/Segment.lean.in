@@ -1,0 +1,90 @@
+import Lean
+import Lean.Replay
+
+open Lean
+
+def isProject (n : Name) : Bool := Name.isPrefixOf `RemovableSingularityLean n
+
+def checkArtifact (m : Name) : IO System.FilePath := do
+  let f ← findOLean m
+  let localFile : System.FilePath := ".lake/build/lib/lean/" ++ (m.toString.replace "." "/") ++ ".olean"
+  unless (← IO.FS.realPath f) == (← IO.FS.realPath localFile) do
+    throw <| IO.userError s!"wrong artifact {m} {f}"
+  return f
+
+def readArtifact (m : Name) : IO (Array (ModuleData × CompactedRegion)) := do
+  let f ← checkArtifact m
+  let server := OLeanLevel.server.adjustFileName f
+  let priv := OLeanLevel.private.adjustFileName f
+  let parts ← readModuleDataParts #[f, server, priv]
+  unless parts.size == 3 do throw <| IO.userError s!"incomplete module {m}"
+  return parts
+
+def main (args : List String) : IO Unit := do
+  let [file, startAt, stopAt] := args | throw <| IO.userError "module list, start and stop required"
+  let some lo := startAt.toNat? | throw <| IO.userError "bad start"
+  let some hi := stopAt.toNat? | throw <| IO.userError "bad stop"
+  initSearchPath (← findSysroot)
+  let mods := (← IO.FS.lines file).filterMap fun s =>
+    if s.trimAscii.isEmpty then none else some s.trimAscii.toString.toName
+  unless lo < hi && hi ≤ mods.size do throw <| IO.userError "bad range"
+  let prefixMods := mods.extract 0 lo
+  let mut seen : NameSet := {}
+  let mut allowed : NameSet := {}
+  let mut deps : NameSet := {}
+  let mut imports : Array Import := #[]
+  let mut data := #[]
+  for m in prefixMods do
+    unless isProject m && !seen.contains m do throw <| IO.userError s!"bad prefix {m}"
+    let _ ← checkArtifact m
+    seen := seen.insert m
+    allowed := allowed.insert m
+    imports := imports.push { module := m }
+  for m in mods.extract lo hi do
+    unless isProject m && !seen.contains m do throw <| IO.userError s!"unexpected module {m}"
+    let parts ← readArtifact m
+    let some (pub, _) := parts[0]? | throw <| IO.userError s!"no public data {m}"
+    for i in pub.imports do
+      if isProject i.module then
+        unless seen.contains i.module do throw <| IO.userError s!"order {m} imports {i.module}"
+      else if !deps.contains i.module then
+        deps := deps.insert i.module
+        imports := imports.push { module := i.module }
+    seen := seen.insert m
+    data := data.push (m, parts)
+  let base ← importModules imports {}
+  for n in base.header.moduleNames do
+    if isProject n && !allowed.contains n then throw <| IO.userError s!"unverified module in base {n}"
+  for m in prefixMods do
+    unless base.header.moduleNames.contains m do throw <| IO.userError s!"missing prefix {m}"
+  IO.println s!"BASE\t{base.header.moduleNames.size}\t{imports.size}"
+  let mut kernel := base.toKernelEnv
+  let mut count := 0
+  let mut dup := 0
+  for (m, parts) in data do
+    IO.println s!"BEGIN\t{m}"
+    (← IO.getStdout).flush
+    let some (md, _) := parts[2]? | throw <| IO.userError s!"no private data {m}"
+    let mut batch : Std.HashMap Name ConstantInfo := {}
+    unless md.constNames.size == md.constants.size do throw <| IO.userError s!"length {m}"
+    for n in md.constNames, ci in md.constants do
+      if ci.isUnsafe || ci.isPartial then throw <| IO.userError s!"unsafe/partial {m} {n}"
+      if let .axiomInfo _ := ci then throw <| IO.userError s!"axiom {m} {n}"
+      unless n == ci.name && !batch.contains n do throw <| IO.userError s!"name {m} {n}"
+      if let some prev := kernel.find? n then
+        unless prev == ci do throw <| IO.userError s!"nonidentical duplicate {m} {n}"
+        IO.println s!"DUP\t{m}\t{n}"
+        dup := dup + 1
+      else
+        batch := batch.insert n ci
+    kernel ← kernel.replay batch
+    for n in md.constNames do
+      unless (kernel.find? n).isSome do throw <| IO.userError s!"missing {m} {n}"
+    count := count + batch.size
+    IO.println s!"REPLAY\t{m}\t{md.constants.size}\t{batch.size}"
+    (← IO.getStdout).flush
+  if hi == mods.size then
+   for root in [`RemovableSingularityLean.main, `RemovableSingularityLean.topthm] do
+     let some (.thmInfo _) := kernel.find? root | throw <| IO.userError s!"missing root {root}"
+     IO.println s!"ROOT\t{root}"
+  IO.println s!"DONE\t{data.size}\t{count}\t{dup}"

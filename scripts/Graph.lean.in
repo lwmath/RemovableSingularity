@@ -1,0 +1,36 @@
+import Lean
+open Lean
+def inspectBinders (n : Name) (proof : Expr) : IO Unit := do
+  let mut e := proof
+  while e.isLambda do
+    let d := e.bindingDomain!
+    if ["planarFluxHarnack","planarFluxWeakHarnack","diskDirichletL4","diskExtension","diskSchauder","compact_curve_formula","signed_bicollar","compact_surface_formula","outward_index_formula"].contains ((d.getAppFn.constName?.getD .anonymous).toString.splitOn "." |>.getLast!) then
+      IO.println s!"PARAM\t{n}\t{d}\t{e.bindingName!}\t{e.bindingBody!.hasLooseBVar 0}"
+    e := e.bindingBody!
+def main : IO Unit := do
+  initSearchPath (← findSysroot)
+  let env ← importModules #[{module := `RemovableSingularityLean}] {}
+  let mut todo := #[`RemovableSingularityLean.main,`RemovableSingularityLean.topthm]
+  let mut seen : NameSet := {}
+  while !todo.isEmpty do
+    let n := todo.back!
+    todo := todo.pop
+    if seen.contains n then continue
+    seen := seen.insert n
+    let some idx := env.getModuleIdxFor? n | throw (IO.userError s!"missing {n}")
+    let m := env.header.moduleNames[idx.toNat]!
+    unless `RemovableSingularityLean |>.isPrefixOf m do continue
+    let some c := env.checked.get.find? n | throw (IO.userError s!"missing {n}")
+    if c.isUnsafe || c.isPartial then throw <| IO.userError s!"unsafe/partial {n}"
+    if let .axiomInfo _ := c then throw <| IO.userError s!"project axiom {n}"
+    IO.println s!"DECL\t{n}\t{m}"
+    let v := c.value? (allowOpaque := true)
+    if let some e := v then inspectBinders n e
+    for (part,ns) in [("type",c.type.getUsedConstants),("proof",(v.map Expr.getUsedConstants).getD #[]),("ctor", match c with | .inductInfo i => i.ctors.toArray | _ => #[])] do
+      for a in ns do
+        if let some j := env.getModuleIdxFor? a then
+          if Name.isPrefixOf `RemovableSingularityLean env.header.moduleNames[j.toNat]! then
+            IO.println s!"{part}\t{n}\t{a}"
+            todo := todo.push a
+        else
+          throw <| IO.userError s!"unresolved reference {a} from {n}"

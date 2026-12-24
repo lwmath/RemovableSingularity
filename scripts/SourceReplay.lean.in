@@ -1,0 +1,56 @@
+import Lean
+import Lean.Replay
+
+open Lean
+
+def isProject (n : Name) : Bool := Name.isPrefixOf `RemovableSingularityLean n
+
+def readArtifact (m : Name) : IO (Array (ModuleData × CompactedRegion)) := do
+  let f ← findOLean m
+  let localFile : System.FilePath := ".lake/build/lib/lean/" ++ (m.toString.replace "." "/") ++ ".olean"
+  unless (← IO.FS.realPath f) == (← IO.FS.realPath localFile) do
+    throw <| IO.userError s!"wrong artifact {m} {f}"
+  let server := OLeanLevel.server.adjustFileName f
+  let priv := OLeanLevel.private.adjustFileName f
+  let parts ← readModuleDataParts #[f, server, priv]
+  unless parts.size == 3 do throw <| IO.userError s!"incomplete module {m}"
+  return parts
+
+def main : IO Unit := do
+  initSearchPath (← findSysroot)
+  let m := `RemovableSingularityLean.StableRemoval.RadialLastEdge
+  let parts ← readArtifact m
+  let some (pub, _) := parts[0]? | throw <| IO.userError "no public data"
+  let some (md, _) := parts[2]? | throw <| IO.userError "no private data"
+  let base ← importModules (level := .exported) pub.imports {}
+  if base.header.moduleNames.contains m then throw <| IO.userError "self import"
+  IO.println s!"BASE\t{base.header.moduleNames.size}\t{pub.imports.size}"
+  let mut kernel := base.toKernelEnv
+  let mut batch : Std.HashMap Name ConstantInfo := {}
+  unless md.constNames.size == md.constants.size do throw <| IO.userError s!"length {m}"
+  for n in md.constNames, ci in md.constants do
+    if ci.isUnsafe || ci.isPartial then throw <| IO.userError s!"unsafe/partial {m} {n}"
+    if let .axiomInfo _ := ci then throw <| IO.userError s!"axiom {m} {n}"
+    unless n == ci.name && !batch.contains n do throw <| IO.userError s!"name {m} {n}"
+    if let some prev := kernel.find? n then
+      unless prev == ci do throw <| IO.userError s!"nonidentical duplicate {m} {n}"
+      IO.println s!"DUP\t{m}\t{n}"
+    else
+      batch := batch.insert n ci
+  IO.println s!"BEGIN\t{m}"
+  (← IO.getStdout).flush
+  for _ in [:batch.size] do
+    for n in md.constNames do
+      if (kernel.find? n).isSome then continue
+      let some ci := batch[n]? | throw <| IO.userError s!"no batch {n}"
+      let needs := ci.getUsedConstantsAsSet
+      if needs.toList.any (fun c => batch.contains c && (kernel.find? c).isNone) then continue
+      IO.println s!"STEP\t{n}"
+      (← IO.getStdout).flush
+      kernel ← kernel.replay (({} : Std.HashMap Name ConstantInfo).insert n ci)
+      IO.println s!"OK\t{n}"
+      (← IO.getStdout).flush
+  for n in md.constNames do
+    unless (kernel.find? n).isSome do throw <| IO.userError s!"missing {m} {n}"
+  IO.println s!"REPLAY\t{m}\t{md.constants.size}\t{batch.size}"
+  IO.println s!"DONE\t1\t{batch.size}\t{md.constants.size - batch.size}"
